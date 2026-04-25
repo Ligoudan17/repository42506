@@ -153,7 +153,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getPatentById } from '@/api/patent'
@@ -162,7 +162,19 @@ import { getTasksByPatentId, createReviewTask } from '@/api/reviewTask'
 const route = useRoute()
 const router = useRouter()
 
-const patentId = route.params.id
+const patentId = computed(() => {
+  const id = route.params.id
+  if (!id) {
+    return null
+  }
+  const numId = Number(id)
+  if (isNaN(numId) || numId <= 0) {
+    return null
+  }
+  return numId
+})
+
+const isValidPatentId = computed(() => patentId.value !== null)
 
 const loading = ref(false)
 const taskLoading = ref(false)
@@ -172,7 +184,7 @@ const patent = ref({})
 const taskList = ref([])
 
 const taskForm = reactive({
-  patentId: patentId,
+  patentId: null,
   taskName: '',
   description: '',
   priority: 2,
@@ -256,8 +268,16 @@ const handleEdit = () => {
 }
 
 const createTask = () => {
-  taskForm.patentId = patentId
-  taskForm.taskName = `审查专利：${patent.value.title}`
+  if (!isValidPatentId.value) {
+    ElMessage.warning('无效的专利ID')
+    return
+  }
+  if (!patent.value.id) {
+    ElMessage.warning('专利数据尚未加载完成，请稍后重试')
+    return
+  }
+  taskForm.patentId = patentId.value
+  taskForm.taskName = patent.value.title ? `审查专利：${patent.value.title}` : ''
   taskForm.description = ''
   taskForm.priority = 2
   taskForm.deadline = null
@@ -277,36 +297,52 @@ const submitTask = async () => {
     fetchTasks()
   } catch (error) {
     console.error('创建任务失败:', error)
+    ElMessage.error(error.message || '创建任务失败')
   } finally {
     taskSubmitLoading.value = false
   }
 }
 
 const fetchPatent = async () => {
+  if (!isValidPatentId.value) {
+    ElMessage.error('无效的专利ID参数')
+    router.push('/patents')
+    return
+  }
   loading.value = true
   try {
-    const res = await getPatentById(patentId)
+    const res = await getPatentById(patentId.value)
     patent.value = res.data || {}
   } catch (error) {
     console.error('获取专利详情失败:', error)
+    ElMessage.error(error.message || '获取专利详情失败')
   } finally {
     loading.value = false
   }
 }
 
 const fetchTasks = async () => {
+  if (!isValidPatentId.value) {
+    return
+  }
   taskLoading.value = true
   try {
-    const res = await getTasksByPatentId(patentId, 1, 100)
+    const res = await getTasksByPatentId(patentId.value, 1, 100)
     taskList.value = res.data?.records || []
   } catch (error) {
     console.error('获取任务列表失败:', error)
+    ElMessage.error(error.message || '获取任务列表失败')
   } finally {
     taskLoading.value = false
   }
 }
 
 onMounted(() => {
+  if (!isValidPatentId.value) {
+    ElMessage.error('无效的专利ID参数')
+    router.push('/patents')
+    return
+  }
   fetchPatent()
   fetchTasks()
 })

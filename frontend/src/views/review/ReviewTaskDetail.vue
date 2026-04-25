@@ -211,7 +211,19 @@ import { getCommentsByTaskId, createComment } from '@/api/reviewComment'
 const route = useRoute()
 const router = useRouter()
 
-const taskId = route.params.id
+const taskId = computed(() => {
+  const id = route.params.id
+  if (!id) {
+    return null
+  }
+  const numId = Number(id)
+  if (isNaN(numId) || numId <= 0) {
+    return null
+  }
+  return numId
+})
+
+const isValidTaskId = computed(() => taskId.value !== null)
 
 const loading = ref(false)
 const commentLoading = ref(false)
@@ -222,14 +234,14 @@ const comments = ref([])
 const replyToComment = ref({})
 
 const commentForm = reactive({
-  reviewTaskId: taskId,
+  reviewTaskId: null,
   content: '',
   isPublic: true,
   parentId: null
 })
 
 const replyForm = reactive({
-  reviewTaskId: taskId,
+  reviewTaskId: null,
   content: '',
   isPublic: true,
   parentId: null
@@ -324,30 +336,45 @@ const viewPatent = (id) => {
 }
 
 const handleStart = async () => {
+  if (!isValidTaskId.value) {
+    ElMessage.warning('无效的任务ID')
+    return
+  }
   try {
-    await startTask(taskId)
+    await startTask(taskId.value)
     ElMessage.success('任务已开始')
     fetchTask()
   } catch (error) {
     console.error('开始任务失败:', error)
+    ElMessage.error(error.message || '开始任务失败')
   }
 }
 
 const handleComplete = async () => {
+  if (!isValidTaskId.value) {
+    ElMessage.warning('无效的任务ID')
+    return
+  }
   try {
-    await completeTask(taskId)
+    await completeTask(taskId.value)
     ElMessage.success('任务已完成')
     fetchTask()
   } catch (error) {
     console.error('完成任务失败:', error)
+    ElMessage.error(error.message || '完成任务失败')
   }
 }
 
 const submitComment = async () => {
+  if (!isValidTaskId.value) {
+    ElMessage.warning('无效的任务ID')
+    return
+  }
   if (!commentForm.content.trim()) {
     ElMessage.warning('请输入意见内容')
     return
   }
+  commentForm.reviewTaskId = taskId.value
   commentLoading.value = true
   try {
     await createComment(commentForm)
@@ -356,13 +383,19 @@ const submitComment = async () => {
     fetchComments()
   } catch (error) {
     console.error('发表失败:', error)
+    ElMessage.error(error.message || '发表失败')
   } finally {
     commentLoading.value = false
   }
 }
 
 const replyTo = (comment) => {
+  if (!isValidTaskId.value) {
+    ElMessage.warning('无效的任务ID')
+    return
+  }
   replyToComment.value = comment
+  replyForm.reviewTaskId = taskId.value
   replyForm.parentId = comment.id
   replyForm.content = ''
   replyDialogVisible.value = true
@@ -381,33 +414,49 @@ const submitReply = async () => {
     fetchComments()
   } catch (error) {
     console.error('回复失败:', error)
+    ElMessage.error(error.message || '回复失败')
   } finally {
     replyLoading.value = false
   }
 }
 
 const fetchTask = async () => {
+  if (!isValidTaskId.value) {
+    ElMessage.error('无效的任务ID参数')
+    router.push('/review-tasks')
+    return
+  }
   loading.value = true
   try {
-    const res = await getReviewTaskById(taskId)
+    const res = await getReviewTaskById(taskId.value)
     task.value = res.data || {}
   } catch (error) {
     console.error('获取任务详情失败:', error)
+    ElMessage.error(error.message || '获取任务详情失败')
   } finally {
     loading.value = false
   }
 }
 
 const fetchComments = async () => {
+  if (!isValidTaskId.value) {
+    return
+  }
   try {
-    const res = await getCommentsByTaskId(taskId)
+    const res = await getCommentsByTaskId(taskId.value)
     comments.value = res.data || []
   } catch (error) {
     console.error('获取评论失败:', error)
+    ElMessage.error(error.message || '获取评论失败')
   }
 }
 
 onMounted(() => {
+  if (!isValidTaskId.value) {
+    ElMessage.error('无效的任务ID参数')
+    router.push('/review-tasks')
+    return
+  }
   fetchTask()
   fetchComments()
 })
