@@ -1,12 +1,16 @@
 package com.patent.service;
 
+import com.patent.common.ErrorCode;
 import com.patent.dto.ReviewTaskDTO;
 import com.patent.entity.Patent;
 import com.patent.entity.ReviewTask;
 import com.patent.entity.User;
+import com.patent.exception.BusinessException;
 import com.patent.repository.PatentRepository;
 import com.patent.repository.ReviewTaskRepository;
 import com.patent.repository.UserRepository;
+import com.patent.util.ValidationUtils;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -18,11 +22,16 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import javax.persistence.criteria.Predicate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+@Slf4j
 @Service
 public class ReviewTaskService {
+
+    private static final int MAX_TASK_NAME_LENGTH = 200;
+    private static final int MAX_DESCRIPTION_LENGTH = 2000;
 
     @Autowired
     private ReviewTaskRepository reviewTaskRepository;
@@ -34,18 +43,26 @@ public class ReviewTaskService {
     private UserRepository userRepository;
 
     public ReviewTaskDTO getById(Long id) {
+        ValidationUtils.positive(id, "任务ID");
         ReviewTask task = reviewTaskRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("审查任务不存在"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_TASK_NOT_FOUND));
         return toReviewTaskDTO(task);
     }
 
     @Transactional
     public ReviewTaskDTO create(ReviewTaskDTO dto, Long currentUserId) {
-        Patent patent = patentRepository.findById(dto.getPatentId())
-                .orElseThrow(() -> new RuntimeException("专利不存在"));
+        validateReviewTaskDTO(dto, true);
+        ValidationUtils.positive(currentUserId, "当前用户ID");
 
-        User assignedBy = userRepository.findById(currentUserId)
-                .orElseThrow(() -> new RuntimeException("分配人不存在"));
+        if (!patentRepository.existsById(dto.getPatentId())) {
+            throw new BusinessException(ErrorCode.PATENT_NOT_FOUND);
+        }
+        Patent patent = patentRepository.getReferenceById(dto.getPatentId());
+
+        if (!userRepository.existsById(currentUserId)) {
+            throw new BusinessException(ErrorCode.USER_NOT_FOUND);
+        }
+        User assignedBy = userRepository.getReferenceById(currentUserId);
 
         ReviewTask task = new ReviewTask();
         task.setPatent(patent);
@@ -57,108 +74,179 @@ public class ReviewTaskService {
         task.setDeadline(dto.getDeadline());
 
         if (dto.getAssignedToId() != null) {
-            User assignedTo = userRepository.findById(dto.getAssignedToId())
-                    .orElseThrow(() -> new RuntimeException("被分配人不存在"));
+            if (!userRepository.existsById(dto.getAssignedToId())) {
+                throw new BusinessException(ErrorCode.USER_NOT_FOUND);
+            }
+            User assignedTo = userRepository.getReferenceById(dto.getAssignedToId());
             task.setAssignedTo(assignedTo);
         }
 
         ReviewTask savedTask = reviewTaskRepository.save(task);
+        log.info("创建审查任务成功: taskId={}, patentId={}", savedTask.getId(), dto.getPatentId());
         return toReviewTaskDTO(savedTask);
     }
 
     @Transactional
     public ReviewTaskDTO update(Long id, ReviewTaskDTO dto) {
+        ValidationUtils.positive(id, "任务ID");
+        validateReviewTaskDTO(dto, false);
+
         ReviewTask task = reviewTaskRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("审查任务不存在"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_TASK_NOT_FOUND));
 
         task.setTaskName(dto.getTaskName());
         task.setDescription(dto.getDescription());
         task.setPriority(dto.getPriority());
         task.setDeadline(dto.getDeadline());
-        task.setStatus(dto.getStatus());
+
+        if (StringUtils.hasText(dto.getStatus())) {
+            task.setStatus(dto.getStatus());
+        }
 
         if (dto.getAssignedToId() != null) {
-            User assignedTo = userRepository.findById(dto.getAssignedToId())
-                    .orElseThrow(() -> new RuntimeException("被分配人不存在"));
+            if (!userRepository.existsById(dto.getAssignedToId())) {
+                throw new BusinessException(ErrorCode.USER_NOT_FOUND);
+            }
+            User assignedTo = userRepository.getReferenceById(dto.getAssignedToId());
             task.setAssignedTo(assignedTo);
         }
 
         ReviewTask updatedTask = reviewTaskRepository.save(task);
+        log.info("更新审查任务成功: taskId={}", updatedTask.getId());
         return toReviewTaskDTO(updatedTask);
     }
 
     @Transactional
     public void delete(Long id) {
+        ValidationUtils.positive(id, "任务ID");
         if (!reviewTaskRepository.existsById(id)) {
-            throw new RuntimeException("审查任务不存在");
+            throw new BusinessException(ErrorCode.REVIEW_TASK_NOT_FOUND);
         }
         reviewTaskRepository.deleteById(id);
+        log.info("删除审查任务成功: taskId={}", id);
     }
 
     @Transactional
     public ReviewTaskDTO startTask(Long id, Long userId) {
+        ValidationUtils.positive(id, "任务ID");
+        ValidationUtils.positive(userId, "用户ID");
+
         ReviewTask task = reviewTaskRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("审查任务不存在"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_TASK_NOT_FOUND));
 
         if (!"PENDING".equals(task.getStatus())) {
-            throw new RuntimeException("只有待处理的任务才能开始");
+            throw new BusinessException(ErrorCode.REVIEW_TASK_STATUS_INVALID, "只有待处理的任务才能开始");
         }
 
         if (task.getAssignedTo() != null && !task.getAssignedTo().getId().equals(userId)) {
-            throw new RuntimeException("您不是此任务的负责人");
+            throw new BusinessException(ErrorCode.REVIEW_TASK_NOT_ASSIGNED);
         }
 
         task.setStatus("IN_PROGRESS");
-        task.setStartTime(java.time.LocalDateTime.now());
+        task.setStartTime(LocalDateTime.now());
         ReviewTask updatedTask = reviewTaskRepository.save(task);
+        log.info("开始审查任务: taskId={}, userId={}", id, userId);
         return toReviewTaskDTO(updatedTask);
     }
 
     @Transactional
     public ReviewTaskDTO completeTask(Long id, Long userId) {
+        ValidationUtils.positive(id, "任务ID");
+        ValidationUtils.positive(userId, "用户ID");
+
         ReviewTask task = reviewTaskRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("审查任务不存在"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_TASK_NOT_FOUND));
 
         if (!"IN_PROGRESS".equals(task.getStatus())) {
-            throw new RuntimeException("只有进行中的任务才能完成");
+            throw new BusinessException(ErrorCode.REVIEW_TASK_STATUS_INVALID, "只有进行中的任务才能完成");
         }
 
         if (task.getAssignedTo() != null && !task.getAssignedTo().getId().equals(userId)) {
-            throw new RuntimeException("您不是此任务的负责人");
+            throw new BusinessException(ErrorCode.REVIEW_TASK_NOT_ASSIGNED);
         }
 
         task.setStatus("COMPLETED");
-        task.setCompleteTime(java.time.LocalDateTime.now());
+        task.setCompleteTime(LocalDateTime.now());
         ReviewTask updatedTask = reviewTaskRepository.save(task);
+        log.info("完成审查任务: taskId={}, userId={}", id, userId);
         return toReviewTaskDTO(updatedTask);
     }
 
     public Page<ReviewTaskDTO> getAssignedToMe(Long userId, Integer page, Integer size) {
-        Pageable pageable = PageRequest.of(page - 1, Math.max(1, size), Sort.by("createTime").descending());
+        ValidationUtils.positive(userId, "用户ID");
+        validatePageParams(page, size);
+
+        Pageable pageable = PageRequest.of(page - 1, Math.max(1, Math.min(100, size)), 
+                Sort.by("createTime").descending());
         Page<ReviewTask> taskPage = reviewTaskRepository.findByAssignedToId(userId, pageable);
         return taskPage.map(this::toReviewTaskDTO);
     }
 
     public Page<ReviewTaskDTO> getAssignedByMe(Long userId, Integer page, Integer size) {
-        Pageable pageable = PageRequest.of(page - 1, Math.max(1, size), Sort.by("createTime").descending());
+        ValidationUtils.positive(userId, "用户ID");
+        validatePageParams(page, size);
+
+        Pageable pageable = PageRequest.of(page - 1, Math.max(1, Math.min(100, size)), 
+                Sort.by("createTime").descending());
         Page<ReviewTask> taskPage = reviewTaskRepository.findByAssignedById(userId, pageable);
         return taskPage.map(this::toReviewTaskDTO);
     }
 
     public Page<ReviewTaskDTO> getByPatentId(Long patentId, Integer page, Integer size) {
-        Pageable pageable = PageRequest.of(page - 1, Math.max(1, size), Sort.by("createTime").descending());
+        ValidationUtils.positive(patentId, "专利ID");
+        validatePageParams(page, size);
+
+        Pageable pageable = PageRequest.of(page - 1, Math.max(1, Math.min(100, size)), 
+                Sort.by("createTime").descending());
         Page<ReviewTask> taskPage = reviewTaskRepository.findByPatentId(patentId, pageable);
         return taskPage.map(this::toReviewTaskDTO);
     }
 
     public Page<ReviewTaskDTO> query(ReviewTaskQuery query) {
+        if (query == null) {
+            query = new ReviewTaskQuery();
+        }
+        validatePageParams(query.getPage(), query.getSize());
+
         Pageable pageable = PageRequest.of(
                 query.getPage() - 1,
-                Math.max(1, query.getSize()),
+                Math.max(1, Math.min(100, query.getSize())),
                 Sort.by("createTime").descending()
         );
 
-        Specification<ReviewTask> spec = (root, criteriaQuery, criteriaBuilder) -> {
+        Specification<ReviewTask> spec = buildSpecification(query);
+        Page<ReviewTask> taskPage = reviewTaskRepository.findAll(spec, pageable);
+        return taskPage.map(this::toReviewTaskDTO);
+    }
+
+    private void validateReviewTaskDTO(ReviewTaskDTO dto, boolean isCreate) {
+        if (isCreate) {
+            ValidationUtils.positive(dto.getPatentId(), "专利ID");
+        }
+        ValidationUtils.hasText(dto.getTaskName(), "任务名称不能为空");
+        ValidationUtils.maxLength(dto.getTaskName(), MAX_TASK_NAME_LENGTH, "任务名称");
+        ValidationUtils.maxLength(dto.getDescription(), MAX_DESCRIPTION_LENGTH, "任务描述");
+
+        if (dto.getPriority() != null && (dto.getPriority() < 1 || dto.getPriority() > 3)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "优先级只能是1(高)、2(中)、3(低)");
+        }
+
+        if (dto.getAssignedToId() != null && dto.getAssignedToId() <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "分配的用户ID必须是正整数");
+        }
+    }
+
+    private void validatePageParams(Integer page, Integer size) {
+        if (page == null || page <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "页码必须大于0");
+        }
+        if (size == null || size <= 0 || size > 100) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "每页条数必须在1-100之间");
+        }
+    }
+
+    private Specification<ReviewTask> buildSpecification(ReviewTaskQuery query) {
+        return (root, criteriaQuery, criteriaBuilder) -> {
             List<Predicate> predicates = new ArrayList<>();
 
             if (query.getPatentId() != null) {
@@ -179,9 +267,6 @@ public class ReviewTaskService {
 
             return criteriaBuilder.and(predicates.toArray(new Predicate[0]));
         };
-
-        Page<ReviewTask> taskPage = reviewTaskRepository.findAll(spec, pageable);
-        return taskPage.map(this::toReviewTaskDTO);
     }
 
     private ReviewTaskDTO toReviewTaskDTO(ReviewTask task) {
